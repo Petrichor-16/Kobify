@@ -4,6 +4,14 @@
 
 这是基于 [Spu7Nix/obamify](https://github.com/Spu7Nix/obamify) 的算法课程项目。
 
+## 在线体验
+
+打开 [kobify.fun](https://kobify.fun/)，上传自己的照片，或者直接用示例猫图，看看原图里的像素怎样重新排列，拼出科比的样子。
+
+网站部署在华为云香港 Flexus 服务器上，租期为一个月。
+
+![Kobify 网页演示，左侧为示例猫图，中间为目标图，右侧为像素重排结果](docs/images/website.png)
+
 ## 在 Windows 上运行
 
 安装 Rust 和对应的本机链接工具。开发时使用 Rust 1.85.1、Windows x64 GNU 工具链。首次构建需下载依赖。
