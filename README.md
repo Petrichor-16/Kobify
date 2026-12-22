@@ -1,12 +1,12 @@
 # Kobify
 
-把一张图的像素重新排列，让它看起来像另一张图。每个源像素只用一次。**Kobify** 取自 Kobe 和 Obamify，目标是让任意图片都能“牢大化”。
+把一张图的像素重新排列，让它看起来像牢大。每个像素都用且只用一次。**Kobify** 取自 Kobe 和 -ify这个后缀，换句话说，让任意图片“牢大化”。
 
-这是基于 [Spu7Nix/obamify](https://github.com/Spu7Nix/obamify) 的算法课程项目。当前桌面版沿用原作的默认目标和程序名，使用自定义目标时请自行选择图片。仓库没有捆绑科比照片。
+这是基于 [Spu7Nix/obamify](https://github.com/Spu7Nix/obamify) 的算法课程项目。
 
 ## 在 Windows 上运行
 
-安装 Rust 和对应的本机链接工具。开发时使用 Rust 1.85.1、Windows x64 GNU 工具链。首次构建需要下载依赖。
+安装 Rust 和对应的本机链接工具。开发时使用 Rust 1.85.1、Windows x64 GNU 工具链。首次构建需下载依赖。
 
 ```powershell
 git clone https://github.com/Petrichor-16/Kobify.git
@@ -18,7 +18,7 @@ cargo run --locked --release --bin obamify
 
 ## 为什么能减少计算
 
-原始 KM 在所有像素之间寻找最小费用完美匹配。我们从少量候选边开始，用竞价预估价格，再用堆优化的 KM 完成匹配。如果候选图外仍有违反对偶约束的边，就补边并重新增广。最终检查覆盖整个问题，空间下界用于跳过可以证明安全的边。
+原始 KM 在所有像素之间寻找最小费用完美匹配，耗时较长，时间复杂度为图像尺寸成6次幂关系。我们从少量候选边开始，预估价格，再用堆优化的 KM 完成匹配。如果候选图外仍有违反对偶约束的边，就补边，重新增广。
 
 [算法、证明与复杂度](docs/algorithm.md) · [开发日志](CHANGELOG.md) · [实验记录与复现](experiments/README.md) · [相对原版的代码差异](https://github.com/Petrichor-16/Kobify/compare/8349b1217523794a3ee986e591a6902dc0814443...main)
 
@@ -32,6 +32,4 @@ cargo run --locked --release --bin obamify
 
 ## 来源与许可
 
-原作及其像素匹配模型、桌面界面、预设和原始算法来自 [Spu7Nix/obamify 的 ade93e2](https://github.com/Spu7Nix/obamify/tree/ade93e2f7e02942f7eac0e5dbf0b17b4f2544904)，保留 [MIT 许可](LICENSE)。首个提交仅收录桌面基线所需文件，未引入上游部署工作流。
-
-小组确定优化方向、筛选方案、试用自定义图片并反馈进度停顿。Codex 参与算法探索、Rust 实现、调参、实验脚本和文档整理，外部 AI 参与反例设计及审查。KM、竞价和对偶理论均为已有方法。
+原作及其像素匹配模型、桌面界面、预设和原始算法来自 [Spu7Nix/obamify 的 ade93e2](https://github.com/Spu7Nix/obamify/tree/ade93e2f7e02942f7eac0e5dbf0b17b4f2544904)，保留 [MIT 许可](LICENSE)。
