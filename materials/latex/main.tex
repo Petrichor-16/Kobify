@@ -1,0 +1,203 @@
+% !TeX program = xelatex
+% 在 latex 目录编译 main.tex 两次。保留同级的 ../picture 文件夹。
+% 中文字体由 ctex 按系统选择。Windows 可显式设置 fontset=windows，Overleaf 可用 fontset=fandol。
+\documentclass[UTF8,a4paper,zihao=-4]{ctexart}
+\usepackage[left=25mm,right=25mm,top=21mm,bottom=23mm,footskip=12mm]{geometry}
+\usepackage{booktabs,graphicx,xcolor,amsmath,tabularx,hyperref}
+\definecolor{ink}{HTML}{172951}
+\definecolor{note}{HTML}{3E686F}
+\hypersetup{colorlinks=true,urlcolor=ink,linkcolor=ink,pdftitle={Kobify 图像像素重排实验报告}}
+\graphicspath{{../picture/}{picture/}}
+\ctexset{section={format=\large\bfseries\color{ink},number=\chinese{section},aftername=、,beforeskip=11pt,afterskip=5pt},
+subsection={format=\normalsize\bfseries,number=\arabic{section}.\arabic{subsection},beforeskip=7pt,afterskip=3pt}}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{2em}
+\setlength{\abovedisplayskip}{5pt}
+\setlength{\belowdisplayskip}{5pt}
+\renewcommand{\arraystretch}{1.35}
+\raggedbottom
+% 在这里修改个人信息和课程名称
+\newcommand{\course}{算法设计与分析}
+\newcommand{\topic}{Kobify 图像像素最优重排}
+\newcommand{\teacher}{\hspace{18mm}}
+\newcommand{\partners}{\hspace{27mm}}
+\newcommand{\major}{\hspace{24mm}}
+\newcommand{\student}{\hspace{23mm}}
+\newcommand{\sid}{\hspace{27mm}}
+\newcommand{\labdate}{\hspace{24mm}}
+\newcommand{\location}{\hspace{23mm}}
+\newif\ifguides \guidestrue % 改为 \guidesfalse 可隐藏写作提示
+\newif\ifplates \platestrue % 改为 \platesfalse 可去掉附录图版
+\newcommand{\hint}[1]{\ifguides\par\noindent{\small\color{note}〔待补〕#1}\par\fi}
+\newcommand{\field}[2]{\underline{\makebox[#1][c]{#2}}}
+\newcommand{\plate}[4][.97]{\par\begingroup\centering
+\refstepcounter{figure}\label{fig:#3}
+\includegraphics[width=#1\linewidth]{#2.png}\par
+{\small 图\,\thefigure\quad #4\par}\endgroup}
+\newcommand{\shot}[4]{\begin{minipage}[t]{#1\linewidth}\centering\vspace{0pt}
+\includegraphics[width=\linewidth]{#2.png}\par
+\refstepcounter{figure}\label{fig:#3}{\small 图\,\thefigure\quad #4}\end{minipage}}
+\newcommand{\secthead}[1]{\noindent{\color{ink}\large\bfseries #1}\par\smallskip}
+\begin{document}\pagestyle{plain}
+\begin{center}
+{\zihao{2}\bfseries 实\quad 验\quad 报\quad 告\par}
+\vspace{4mm}
+{\small\setlength{\tabcolsep}{2pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lll@{}}
+专业\field{53mm}{\major}&姓名\field{28mm}{\student}&学号\field{32mm}{\sid}\\
+课程名称\field{49mm}{\course}&指导老师\field{20mm}{\teacher}&成绩\field{32mm}{}\\
+实验名称\field{49mm}{\topic}&实验类型\field{20mm}{综合设计}&同组学生\field{32mm}{\partners}\\
+实验日期\field{45mm}{\labdate}&\multicolumn{2}{l}{实验地点\field{55mm}{\location}}
+\end{tabular*}}\par
+\end{center}
+\section{实验目的}
+研究如何只改变像素位置，使源图接近指定的科比头像。将图像重排建模为最小费用完美匹配，比较原始 KM 算法与动态稀疏求解器的运行时间，并验证优化前后最小总代价是否一致。
+\section{实验任务与要求}
+源图与目标图分别裁剪并缩放到 $L\times L$。预处理后每个源像素必须恰好使用一次，不允许修改其 RGB 值。保留原作代价函数，使用 Rust 实现匹配过程，记录正确性、运行时间和空间开销，并说明开源模块和 AI 参与范围。
+\section{实验原理}
+\subsection{分配问题与像素代价}
+令 $N=L^2$。目标位置 $i$ 从源位置 $j$ 取色。记 $w_i$ 为颜色权重，$P$ 为滑块值，内部系数 $p=\lfloor128P/L\rfloor$。自定义目标图的 $w_i=255$。匹配排列为 $\pi$，目标为
+\[
+ C_{ij}= w_i(\Delta R^2+\Delta G^2+\Delta B^2)
+       +[p(\Delta x^2+\Delta y^2)]^2,\qquad
+ \min_{\pi}\sum_{i=1}^N C_{i,\pi(i)}.
+\]
+距离项随欧氏距离的四次方增长。对同一对图片增大 $P$，移动较远的代价往往随之上升。由于内部系数取整，相邻的两个滑块值有时等效。
+\subsection{最优性判据}
+若所有边满足 $u_i+v_j\le C_{ij}$，则任何完美匹配的总代价都至少为 $\sum_i u_i+\sum_j v_j$。若当前匹配覆盖所有顶点，且每条匹配边取等号，它就达到了这个下界。即使两个排列不同，也可能同时最优。
+\hint{用一个小规模代价矩阵解释下界。说明为何逐行独立选择最低代价可能重复使用同一个源像素。}
+
+\clearpage
+\section{实验方案设计与参数计算}
+\subsection{候选图与固定窗口反例}
+常规起点为每行附近的 $5\times5$ 候选区域，保留原位边以保证完美匹配存在。空间惩罚较弱时也会分散采样。初始窗口只决定先考虑哪些边。
+在 $8\times8$ 黑底图上让唯一白点从第 0 格移至第 3 格，取 $p=800$、$w_i=255$。半径 2 的窗口禁止白点直接配对，受限最优值为 $99\,488\,250$。若白点移三格、三个黑点各反向移一格，代价为
+\[
+ (800\times 3^2)^2 + 3\times800^2 =53\,760\,000.
+\]
+这个更低的可行代价已经足以否定固定窗口对全局最优性的保证。
+\subsection{竞价热启动与堆优化增广}
+竞价按递减的步长调整列价格。非零步长阶段会穿插查漏与补边。最后一步将步长设为零，重建工作图上的行标签。保留仍取等的已分配边，未分配的行进入精确 KM 增广。最小堆按路径代价选择下一列，并通过前驱记录恢复增广路。
+\subsection{空间下界与动态修复}
+颜色项非负且 $v_j\le0$。若空间项已经达到 $u_i$，就有
+$C_{ij}-v_j\ge C_{ij}\ge u_i$，本轮无需再核算这条边的颜色项。标签改变后须重新判断。
+\plate[.83]{10_separate}{separate}{筛选违反对偶约束的边，降低行标签并更新候选集}
+每行优先补入至多 8 条违反边。超过缓存上限 $B=256$ 后，该行改为按需扫描全列。检查前缓存边已满足对偶约束，因此违反边一定是新边。每次修复都扩充候选集或永久转成全列模式，有限次修复后终止。精确阶段只撤销失去等号的匹配，再增广并复查全图。
+
+\clearpage
+\section{实验仪器设备与软件环境}
+\noindent\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+项目 & 本次记录 \\ \midrule
+硬件与系统 & Intel Core i7-13700HX，Windows x64，内存\field{13mm}{} GB\\
+构建与源码 & Rust 1.85.1，GNU 工具链，Release，提交 \texttt{c1cdd99}\\
+输入与目标 & 项目预设 cat、colorful、wisetree；目标为用户提供的 \texttt{manba.jpg}\\
+指标与单位 & 最小总代价、求解时间（毫秒）、增广搜索步数、补边轮次\\
+\bottomrule
+\end{tabularx}
+\section{实验步骤、调试过程与数据记录}
+\subsection{图像预处理与输出检查}
+在桌面程序中选择源图和科比头像，保持默认居中裁剪。选择优化 KM，将边长设为 256，距离权重设为 13，得到内部系数 $p=6$。源图与目标均处理为 $65\,536$ 个像素。
+\smallskip
+\noindent\shot{.318}{15_source}{source}{猫图起点}\hfill
+\shot{.318}{18_target}{target}{目标原图}\hfill
+\shot{.318}{01_cat}{cat}{重排结果}\par
+\smallskip
+图中科比头像保留原图比例。左右两幅截自程序播放的起点和终点。展示窗口将像素放大，截图宽高与求解边长不同。
+\subsection{回归测试与调试记录}
+执行 \texttt{measure --check}。在 $2\times2$ 测例中，逐一计算全部 24 种排列，2304 组均通过。另有 400 组随机测例与原始 KM 对照，并复核两组固定窗口反例。
+$L\le64$ 时复核程序逐边检查对偶约束，大图按空间下界跳过安全区域。复核与求解器共用代价函数。最优性由匹配与对偶条件保证，展示截图仅用于观察视觉效果。
+\hint{结合一次实际调试，记录参数、观察到的现象、定位依据与修改后的复测结果。}
+
+\clearpage
+\section{数据分析与讨论}
+\subsection{四种模式的对照}
+对 cat 与 \texttt{manba.jpg} 固定 $L=64$、$P=13$，每种模式运行三次，轮换执行顺序。计时包含建图、竞价及求解器内部检查，排除读图、缩放、预览和额外复核。加速比为原始 KM 的中位耗时除以该模式的中位耗时。
+\begin{center}
+{\small 表 1\quad 同一输入下的求解时间（毫秒）和相对加速比\par}
+\smallskip
+\small\setlength{\tabcolsep}{5pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule 模式 & 第一次 & 第二次 & 第三次 & 中位数 & 加速比\\ \midrule
+原始 KM & 21744.009 & 21671.413 & 21848.917 & 21744.009 & 1.00\\
+关闭竞价 & 547.520 & 563.028 & 557.950 & 557.950 & 38.97\\
+单线程 & 134.184 & 133.561 & 140.103 & 134.184 & 162.05\\
+完整优化 & 78.232 & 75.641 & 79.286 & 78.232 & 277.94\\ \bottomrule
+\end{tabular*}
+\end{center}
+12 次求解的总代价均为 $20\,509\,353\,201$。关闭竞价时仍使用并行检查，单线程模式则保留竞价。两种模式各自与完整优化版比较。以上倍数只适用于本次小规模测速，不能外推到下方大图。
+\subsection{参数对输出的影响}
+\noindent\hspace*{.08\linewidth}\begin{minipage}[t]{.38\linewidth}\centering\vspace{0pt}
+\includegraphics[width=\linewidth]{01_cat.png}\par{\small 图~\ref{fig:cat} 对照组，$P=13$}\end{minipage}\hspace{.06\linewidth}
+\shot{.38}{04_weight}{weight}{同一猫图，$P=40$}\par
+\hint{两图均为 $256\times256$。比较猫耳和脸部轮廓。两组代价函数不同，不宜直接比较总代价。}
+\subsection{时间与空间复杂度}
+原始 KM 按需计算边权，最坏时间 $O(N^3)=O(L^6)$，辅助空间 $O(N)$。优化版最多进行 $O(BN)$ 次增广及检查，每次增广最多扫描 $N^2$ 条边，保守时间上界为 $O(BN^3\log N)$。候选缓存与工作区合计 $O(BN)$，固定 $B$ 和线程上限后为 $O(N)$。本组加速比不能说明最坏时间阶降低。$p=0$ 时空间下界无法有效缩小检查范围。
+
+\clearpage
+\section{结论}
+在本次猫图到科比头像的 $64\times64$ 对照中，完整优化版与原始 KM 达到相同总代价，求解时间中位数从 $21744.009$ 毫秒降至 $78.232$ 毫秒。该结果受输入、硬件与参数影响。
+\hint{归纳哪些结论有数学保证，哪些仅由本次数据支持。补充未覆盖的输入条件。}
+\section{心得与体会}
+\hint{每位成员分别记录亲自完成的工作、一次被实验推翻的判断和仍待改进之处。}
+\vspace{12mm}
+\section{思考题}
+\begin{enumerate}
+\item 为什么初始图中存在完美匹配，仍然不能保证获得全图最优解？
+\item 竞价达到预算上限后，哪些条件允许精确增广继续工作？
+\item 若 $v_j$ 可能为正，空间剪枝的不等式需要怎样调整？
+\end{enumerate}
+\hint{如老师另有指定题目，请替换并逐题作答。}
+\secthead{成员分工与贡献}
+\noindent\begin{tabularx}{\linewidth}{@{}llXr@{}}
+\toprule 姓名 & 学号 & 负责内容与可核对的成果 & 贡献比例\\\midrule
+\field{17mm}{}&\field{27mm}{}& &\field{11mm}{}\%\\
+\field{17mm}{}&\field{27mm}{}& &\field{11mm}{}\%\\
+\field{17mm}{}&\field{27mm}{}& &\field{11mm}{}\%\\\bottomrule
+\end{tabularx}
+\hint{按实际人数保留两行或三行。比例合计 100\%，与课堂展示保持一致。}
+\secthead{代码、图片与 AI 使用说明}
+上游 \href{https://github.com/Spu7Nix/obamify/tree/ade93e2f7e02942f7eac0e5dbf0b17b4f2544904}{Spu7Nix/obamify} 提供原始代价模型、KM 基线、桌面程序及预设图。代码保留 MIT 许可。目标图片由用户提供。核心增广、竞价和补边逻辑见 \href{https://github.com/Petrichor-16/Kobify/tree/c1cdd991d7626d85bb875d30aa70fff422f97cab}{Kobify 源码}，标准库堆用于维护候选列。
+Codex 参与方案探索、Rust 实现、调参、测试、插图与报告模板整理。其他 AI 参与反例设计、代码审查和数学论证复核。
+\hint{核对所有归属，补充实际引用的教材章节、课外文献和图片出处。}
+
+\ifplates
+\clearpage
+\secthead{附录 A\quad 不同源图的像素重排}
+固定 $L=256$、$P=13$、$w_i=255$，使用同一张科比头像。每行左侧为起点，右侧为重排结果。可比较不同源图的颜色和纹理对目标轮廓的影响。\par
+\medskip
+\noindent\hspace*{.05\linewidth}\shot{.425}{16_colorin}{colorin}{彩色方格图}\hspace{.05\linewidth}
+\shot{.425}{02_colorful}{colorful}{方格图的重排结果}\par
+\bigskip
+\noindent\hspace*{.05\linewidth}\shot{.425}{17_treein}{treein}{树木图像}\hspace{.05\linewidth}
+\shot{.425}{03_wisetree}{wisetree}{树木图像的重排结果}\par
+\clearpage
+\secthead{附录 B\quad 像素代价与空间下界}
+\plate{05_cost}{cost}{原始颜色项和空间项的计算}
+\bigskip
+颜色项非负，列标签不大于零。检查某条边时，若空间项已达到当前行标签的值，该边便不会违反对偶约束。标签更新后，先前跳过的边仍可能需要复查。
+\plate{09_bound}{bound}{每一轮重新筛选可能违反对偶约束的列}
+\clearpage
+\secthead{附录 C\quad 原始扫描与堆优化}
+原始循环遍历右侧各列，选出尚未进入交错树且松弛量最小的列。优化版用堆维护这些候选项，仅在松弛得到更小距离时压入新键，出堆时忽略过期项。
+\plate[.91]{13_baseline}{baseline}{原始 KM 逐列选择最小松弛量}
+\bigskip
+\plate{08_heap}{heap}{路径松弛、全列回退与过期堆项处理}
+\clearpage
+\secthead{附录 D\quad 建图与竞价热启动}
+\plate[.90]{06_seed}{seed}{邻域采样、分散采样与原位边}
+\plate[.89]{14_coarse}{coarse}{按距离系数、图像边长和颜色权重选择竞价步长}
+\plate[.88]{07_price}{price}{报价更新与对偶标签重建}
+\clearpage
+\secthead{附录 E\quad 修复与最优性验证}
+\plate[.91]{11_finish}{finish}{重新开放失去等号的行，直到没有待修复匹配}
+\bigskip
+\plate[.87]{12_verify}{verify}{排列代价、对偶下界与匹配边取等检查}
+\bigskip
+\noindent\begin{minipage}[t]{.313\linewidth}\vspace{0pt}\includegraphics[width=\linewidth]{15_source.png}\end{minipage}\hfill
+\shot{.313}{19_motion}{motion}{播放中间帧}\hfill
+\begin{minipage}[t]{.313\linewidth}\vspace{0pt}\includegraphics[width=\linewidth]{01_cat.png}\end{minipage}\par
+上述三帧截自同一次 $256\times256$ 求解后的播放过程。中间帧展示像素在两个位置之间的移动，不代表 KM 的某次增广或竞价迭代。
+\fi
+\end{document}
+
