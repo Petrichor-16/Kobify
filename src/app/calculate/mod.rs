@@ -1,4 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
+pub mod sparse_km;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drawing_process;
@@ -39,12 +41,12 @@ fn heuristic(
     color * color_weight + (spatial * spatial_weight).pow(2)
 }
 
-struct ImgDiffWeights<'a> {
-    source: Vec<(u8, u8, u8)>,
-    target: Vec<(u8, u8, u8)>,
-    weights: Vec<i64>,
-    sidelen: usize,
-    settings: &'a GenerationSettings,
+pub(crate) struct ImgDiffWeights<'a> {
+    pub(crate) source: Vec<(u8, u8, u8)>,
+    pub(crate) target: Vec<(u8, u8, u8)>,
+    pub(crate) weights: Vec<i64>,
+    pub(crate) sidelen: usize,
+    pub(crate) settings: &'a GenerationSettings,
 }
 
 // const TARGET_IMAGE_PATH: &str = "./target.png";
@@ -84,13 +86,15 @@ impl Weights<i64> for ImgDiffWeights<'_> {
 #[derive(Serialize, Deserialize)]
 pub enum ProgressMsg {
     Progress(f32),
+    #[cfg(not(target_arch = "wasm32"))]
+    KmProgress(sparse_km::Progress),
     UpdatePreview {
         width: u32,
         height: u32,
         data: Vec<u8>,
     },
     UpdateAssignments(Vec<usize>),
-    Done(Preset), // result directory
+    Done(Preset, i64), // result and objective value
     Error(String),
     Cancelled,
 }
@@ -99,9 +103,11 @@ impl ProgressMsg {
     pub fn typ(&self) -> &'static str {
         match self {
             ProgressMsg::Progress(_) => "progress",
+            #[cfg(not(target_arch = "wasm32"))]
+            ProgressMsg::KmProgress(_) => "km_progress",
             ProgressMsg::UpdatePreview { .. } => "update_preview",
             ProgressMsg::UpdateAssignments(_) => "update_assignments",
-            ProgressMsg::Done(_) => "done",
+            ProgressMsg::Done(..) => "done",
             ProgressMsg::Error(_) => "error",
             ProgressMsg::Cancelled => "cancelled",
         }
@@ -133,6 +139,33 @@ pub fn process_optimal<S: ProgressSink>(
         settings: &settings,
     };
 
+    let Some(assignments) = original_kernel(&weights, |root, xy| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        tx.send(ProgressMsg::Progress(root as f32 / xy.len() as f32));
+        let partial: Vec<_> = xy.iter().map(|a| a.unwrap_or(0)).collect();
+        tx.send(ProgressMsg::UpdatePreview {
+            width: settings.sidelen,
+            height: settings.sidelen,
+            data: make_new_img(&source_pixels, &partial, settings.sidelen),
+        });
+        true
+    }) else {
+        tx.send(ProgressMsg::Cancelled);
+        return Ok(());
+    };
+    let score = assignments.iter().enumerate().map(|(i,&j)| -weights.at(i,j)).sum();
+    finish(unprocessed, settings, tx, source_pixels, assignments, score);
+    Ok(())
+}
+
+// The original matching loop, shared with the preview-free benchmark.
+pub(crate) fn original_kernel(
+    weights: &ImgDiffWeights<'_>,
+    mut progress: impl FnMut(usize, &[Option<usize>]) -> bool,
+) -> Option<Vec<usize>> {
     // pathfinding::kuhn_munkres, inlined to allow for progress bar and cancelling
     let (_total_diff, assignments) = {
         // We call x the rows and y the columns. (nx, ny) is the size of the matrix.
@@ -236,32 +269,8 @@ pub fn process_optimal<S: ProgressSink>(
                 xy[x] = y;
                 y = prec;
             }
-            if root % 100 == 0 {
-                // send progress
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        tx.send(ProgressMsg::Cancelled);
-                        return Ok(());
-                    }
-                }
-
-                tx.send(ProgressMsg::Progress(root as f32 / nx as f32));
-
-                let data = make_new_img(
-                    &source_pixels,
-                    &xy.clone()
-                        .into_iter()
-                        .map(|a| a.unwrap_or(0))
-                        .collect::<Vec<_>>(),
-                    settings.sidelen,
-                );
-
-                tx.send(ProgressMsg::UpdatePreview {
-                    width: settings.sidelen,
-                    height: settings.sidelen,
-                    data,
-                });
+            if root % 100 == 0 && !progress(root, &xy) {
+                return None;
             }
         }
         (
@@ -270,10 +279,42 @@ pub fn process_optimal<S: ProgressSink>(
         )
     };
 
-    //let img = make_new_img(&source_pixels, &assignments, target.width());
+    Some(assignments)
+}
 
-    //let dir_name = util::save_result(target, "todo".to_string(), source, assignments, img)?;
+#[cfg(not(target_arch = "wasm32"))]
+fn process_sparse<S: ProgressSink>(
+    unprocessed: UnprocessedPreset,
+    settings: GenerationSettings,
+    tx: &mut S,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let image = image::RgbImage::from_raw(unprocessed.width, unprocessed.height,
+                                          unprocessed.source_img.clone()).unwrap();
+    let (src, dst, w) = util::get_images(image, &settings)?;
+    let grid = sparse_km::Grid {
+        l: settings.sidelen as usize, p: settings.proximity_importance,
+        src: &src, dst: &dst, w: &w,
+    };
+    let result = sparse_km::solve(&grid, true,
+        || cancel.load(std::sync::atomic::Ordering::Relaxed),
+        |p| tx.send(ProgressMsg::KmProgress(p)));
+    if let Some(answer) = result {
+        let score = answer.assignment.iter().enumerate().map(|(i,&j)| grid.cost(i,j)).sum::<i64>();
+        debug_assert_eq!(score, answer.u.iter().sum::<i64>() + answer.v.iter().sum::<i64>());
+        log::debug!("KM rounds {}, tree steps {}, cached edges {}",
+                    answer.rounds, answer.steps, answer.edges);
+        finish(unprocessed, settings, tx, src, answer.assignment, score);
+    } else {
+        tx.send(ProgressMsg::Cancelled);
+    }
+    Ok(())
+}
 
+fn finish<S: ProgressSink>(
+    unprocessed: UnprocessedPreset, settings: GenerationSettings, tx: &mut S,
+    source_pixels: Vec<(u8,u8,u8)>, assignments: Vec<usize>, score: i64,
+) {
     tx.send(ProgressMsg::Done(Preset {
         inner: UnprocessedPreset {
             name: unprocessed.name,
@@ -284,14 +325,8 @@ pub fn process_optimal<S: ProgressSink>(
                 .flat_map(|(r, g, b)| [r, g, b])
                 .collect(),
         },
-        assignments: assignments.clone(),
-    }));
-
-    // println!(
-    //     "finished in {:.2?} seconds",
-    //     std::time::Instant::now().duration_since(start_time)
-    // );
-    Ok(())
+        assignments,
+    }, score));
 }
 
 fn make_new_img(source_pixels: &[(u8, u8, u8)], assignments: &[usize], sidelen: u32) -> Vec<u8> {
@@ -441,19 +476,8 @@ pub fn process_genetic<S: ProgressSink>(
             .collect::<Vec<_>>();
         //debug_print(format!("max_dist = {max_dist}, swaps made = {swaps_made}"));
         if max_dist < 4 && swaps_made < 10 {
-            //let dir_name = util::save_result(target, base_name, source, assignments, img)?;
-            tx.send(ProgressMsg::Done(Preset {
-                inner: UnprocessedPreset {
-                    name: unprocessed.name,
-                    width: settings.sidelen,
-                    height: settings.sidelen,
-                    source_img: source_pixels
-                        .iter()
-                        .flat_map(|(r, g, b)| [*r, *g, *b])
-                        .collect(),
-                },
-                assignments: assignments.clone(),
-            }));
+            let score = pixels.iter().map(|p| p.h).sum();
+            finish(unprocessed, settings, tx, source_pixels, assignments, score);
             return Ok(());
         }
         let data = make_new_img(&source_pixels, &assignments, settings.sidelen);
@@ -488,6 +512,7 @@ pub fn process<S: ProgressSink>(
     cancel: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match settings.algorithm {
+        Algorithm::Sparse => process_sparse(unprocessed, settings, tx, cancel),
         Algorithm::Optimal => process_optimal(unprocessed, settings, tx, cancel),
         Algorithm::Genetic => process_genetic(unprocessed, settings, tx, cancel),
     }
@@ -504,3 +529,4 @@ pub fn process<S: ProgressSink>(
         Algorithm::Genetic => process_genetic(unprocessed, settings, tx),
     }
 }
+

@@ -8,7 +8,7 @@ use crate::app::calculate;
 use crate::app::calculate::ProgressMsg;
 use crate::app::calculate::util::CropScale;
 use crate::app::calculate::util::GenerationSettings;
-use crate::app::calculate::util::SourceImg;
+use crate::app::calculate::util::{SourceImg, ensure_reasonable_size};
 use crate::app::gif_recorder::GIF_FRAMERATE;
 use crate::app::gif_recorder::GIF_RESOLUTION;
 use crate::app::gif_recorder::GifStatus;
@@ -47,6 +47,12 @@ pub(crate) struct GuiState {
     //pub fps_text: String,
     show_progress_modal: Option<Uuid>,
     last_progress: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    km_progress: Option<calculate::sparse_km::Progress>,
+    #[cfg(not(target_arch = "wasm32"))]
+    started: std::time::Instant,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_run: std::sync::Arc<std::sync::Mutex<String>>,
     process_cancelled: Arc<AtomicBool>,
     //pub currently_processing: Option<Preset>,
     pub presets: Vec<Preset>,
@@ -72,6 +78,12 @@ impl GuiState {
             mode: GuiMode::Transform,
             show_progress_modal: None,
             last_progress: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            km_progress: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            started: std::time::Instant::now(),
+            #[cfg(not(target_arch = "wasm32"))]
+            last_run: Default::default(),
             process_cancelled: Arc::new(AtomicBool::new(false)),
             #[cfg(not(target_arch = "wasm32"))]
             last_mouse_pos: None,
@@ -89,6 +101,12 @@ impl GuiState {
 
     fn show_progress_modal(&mut self, id: Uuid) {
         self.show_progress_modal = Some(id);
+        self.last_progress = 0.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.km_progress = None;
+            self.started = std::time::Instant::now();
+        }
         #[cfg(target_arch = "wasm32")]
         hide_icons();
     }
@@ -305,8 +323,10 @@ impl App for ObamifyApp {
                                     ProgressMsg::UpdateAssignments(assignments) => {
                                         self.sim.set_assignments(assignments, self.size.0)
                                     }
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    ProgressMsg::KmProgress(_) => (),
                                     ProgressMsg::Progress(_) => todo!(),
-                                    ProgressMsg::Done(_) => todo!(),
+                                    ProgressMsg::Done(..) => todo!(),
                                     ProgressMsg::Error(_) => todo!(),
                                 }
                             }
@@ -322,6 +342,11 @@ impl App for ObamifyApp {
                         }
 
                         GuiMode::Transform => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                let last = self.gui.last_run.lock().unwrap();
+                                if !last.is_empty() { ui.small(last.as_str()); }
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 if ui.add(egui::Button::new("play transformation")).clicked() {
                                     self.gui.animate = true;
@@ -707,6 +732,8 @@ impl App for ObamifyApp {
                                                 );
 
                                                 let mut algorithm = match settings.algorithm {
+                                                    #[cfg(not(target_arch = "wasm32"))]
+                                                    calculate::util::Algorithm::Sparse => "optimized KM (exact)",
                                                     calculate::util::Algorithm::Optimal => {
                                                         "optimal algorithm"
                                                     }
@@ -718,6 +745,10 @@ impl App for ObamifyApp {
                                                 egui::ComboBox::from_id_salt("algorithm_select")
                                                     .selected_text(algorithm)
                                                     .show_ui(ui, |ui| {
+                                                        #[cfg(not(target_arch = "wasm32"))]
+                                                        if ui.button("optimized KM (exact)").clicked() {
+                                                            settings.algorithm = calculate::util::Algorithm::Sparse;
+                                                        }
                                                         if ui.button("optimal algorithm").clicked()
                                                         {
                                                             algorithm = "optimal algorithm";
@@ -749,6 +780,8 @@ impl App for ObamifyApp {
                                         //self.gui.currently_processing = Some(path.clone());
                                         //self.change_sim(device, path.clone(), false);
 
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        let slider = settings.proximity_importance;
                                         // adjust for consistency across resolutions
                                         settings.proximity_importance =
                                             (settings.proximity_importance as f32
@@ -782,11 +815,27 @@ impl App for ObamifyApp {
                                             std::thread::spawn({
                                                 let tx = self.progress_tx.clone();
                                                 let cancelled = self.gui.process_cancelled.clone();
+                                                let last = self.gui.last_run.clone();
                                                 move || {
+                                                    let label = format!("{:?} {}x{}  P={slider}", settings.algorithm,
+                                                        settings.sidelen, settings.sidelen);
+                                                    let start = std::time::Instant::now();
+                                                    let mut forward = |msg| {
+                                                        if let ProgressMsg::Done(_, score) = &msg {
+                                                            *last.lock().unwrap() = format!(
+                                                                "Last run  {label}  {:.3} s  |  cost {score}", start.elapsed().as_secs_f64());
+                                                        }
+                                                        // A slow window may skip a progress sample. Always deliver the result.
+                                                        if matches!(&msg, ProgressMsg::KmProgress(_)) {
+                                                            let _ = tx.try_send(msg);
+                                                        } else {
+                                                            let _ = tx.send(msg);
+                                                        }
+                                                    };
                                                     let result = calculate::process(
                                                         unprocessed,
                                                         settings,
-                                                        &mut tx.clone(),
+                                                        &mut forward,
                                                         cancelled,
                                                     );
                                                     if let Err(err) = result {
@@ -824,7 +873,7 @@ impl App for ObamifyApp {
                         ui.set_min_width(ui.available_width().min(400.0));
                         while let Some(msg) = self.get_latest_msg() {
                             match msg {
-                                ProgressMsg::Done(new_preset) => {
+                                ProgressMsg::Done(new_preset, _) => {
                                     self.preview_image = None;
                                     self.resize_textures(
                                         device,
@@ -844,6 +893,10 @@ impl App for ObamifyApp {
                                     self.gui.hide_progress_modal();
                                     ui.close();
                                     break;
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                ProgressMsg::KmProgress(progress) => {
+                                    self.gui.km_progress = Some(progress);
                                 }
                                 ProgressMsg::Progress(p) => {
                                     self.gui.last_progress = p;
@@ -880,12 +933,47 @@ impl App for ObamifyApp {
 
                         if self.gui.process_cancelled.load(Ordering::Relaxed) {
                             ui.label("cancelling...");
-                        } else if self.gui.last_progress == 0.0 {
-                            ui.label("preparing...");
-                        } else {
-                            ui.label(processing_label_message);
+                            return;
                         }
-                        ui.add(egui::ProgressBar::new(self.gui.last_progress).show_percentage());
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(progress) = self.gui.km_progress {
+                            use calculate::sparse_km::Progress;
+                            if let Some((_, cfg)) = &self.gui.saved_config {
+                                ui.small(format!("Optimized KM    {} x {}    proximity {}",
+                                    cfg.sidelen, cfg.sidelen, cfg.proximity_importance));
+                            }
+                            let seconds = self.gui.started.elapsed().as_secs_f32();
+                            match progress {
+                                Progress::Bidding { phase, phases } => {
+                                    ui.label(format!("Bidding   {phase} / {phases}     {seconds:.1} s"));
+                                    ui.add(egui::ProgressBar::new((phase - 1) as f32 / phases as f32));
+                                }
+                                Progress::Matching { round, done, total, steps } => {
+                                    ui.label(format!("KM round {round}     {seconds:.1} s"));
+                                    ui.add(egui::ProgressBar::new(done as f32 / total as f32)
+                                        .text(format!("{done} / {total} matched this round")));
+                                    ui.small(format!("{steps} search steps"));
+                                }
+                                Progress::Checking { round } => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(format!("Checking optimality   round {round}     {seconds:.1} s"));
+                                    });
+                                }
+                            }
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let basic = self.gui.km_progress.is_none();
+                        #[cfg(target_arch = "wasm32")]
+                        let basic = true;
+                        if basic {
+                            if self.gui.last_progress == 0.0 {
+                                ui.label("preparing...");
+                            } else {
+                                ui.label(processing_label_message);
+                            }
+                            ui.add(egui::ProgressBar::new(self.gui.last_progress).show_percentage());
+                        }
 
                         ui.horizontal(|ui| {
                             if ui.button("cancel").clicked() {
@@ -907,7 +995,7 @@ impl App for ObamifyApp {
                                 self.gui.process_cancelled.store(true, Ordering::Relaxed);
                                 self.gui.last_progress = 0.0;
                             }
-                        })
+                        });
                     });
                 });
         } else if !self.gif_recorder.not_recording() {
@@ -1215,19 +1303,6 @@ fn prompt_image(
             }
         }
     }
-}
-
-fn ensure_reasonable_size(img: SourceImg) -> SourceImg {
-    let max_side = 512;
-    let (w, h) = img.dimensions();
-    if w <= max_side && h <= max_side {
-        return img;
-    }
-    let scale = (max_side as f32 / w as f32).min(max_side as f32 / h as f32);
-    let new_w = (w as f32 * scale).round() as u32;
-    let new_h = (h as f32 * scale).round() as u32;
-
-    image::imageops::resize(&img, new_w, new_h, image::imageops::FilterType::Lanczos3)
 }
 
 fn image_overlap_preview(

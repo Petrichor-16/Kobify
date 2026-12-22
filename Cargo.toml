@@ -1,6 +1,7 @@
 [package]
 name = "obamify"
 version = "0.3.0"
+default-run = "obamify"
 authors = ["Spu7Nix"]
 edition = "2024"
 include = ["LICENSE-MIT", "**/*.rs", "Cargo.toml"]

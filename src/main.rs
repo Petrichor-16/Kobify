@@ -18,7 +18,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "obamify",
+        "Obamify KM Lab",
         native_options,
         Box::new(|cc| Ok(Box::new(obamify::ObamifyApp::new(cc)))),
     )

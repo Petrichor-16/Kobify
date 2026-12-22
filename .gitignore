@@ -1,0 +1,13 @@
+/target/
+*.exe
+*.pdb
+*.zip
+.env
+.env.*
+.vscode/
+.idea/
+*.code-workspace
+/private/
+/output/
+Thumbs.db
+.DS_Store

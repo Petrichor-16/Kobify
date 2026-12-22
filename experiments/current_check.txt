@@ -1,0 +1,5 @@
+Native dispatch, progress, reported costs and cancellation OK
+2304 binary cases vs all 24 permutations OK
+400 random cases vs original KM with and without bidding OK
+L=8 fixed-radius counterexample OK, score=53760000
+L=64 fixed-radius counterexample OK, score=65700000

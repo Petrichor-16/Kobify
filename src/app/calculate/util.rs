@@ -120,6 +120,8 @@ impl CropScale {
 pub enum Algorithm {
     Optimal,
     Genetic,
+    #[cfg(not(target_arch = "wasm32"))]
+    Sparse,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -143,6 +145,9 @@ impl GenerationSettings {
         Self {
             name,
             proximity_importance: 13, // 20
+            #[cfg(not(target_arch = "wasm32"))]
+            algorithm: Algorithm::Sparse,
+            #[cfg(target_arch = "wasm32")]
             algorithm: Algorithm::Genetic,
             id,
             sidelen: 128,
@@ -211,4 +216,17 @@ pub fn load_weights(source: SourceImg) -> Vec<i64> {
         weights[(y * width + x) as usize] = weight;
     }
     weights
+}
+
+pub(crate) fn ensure_reasonable_size(img: SourceImg) -> SourceImg {
+    let max_side = 512;
+    let (w, h) = img.dimensions();
+    if w <= max_side && h <= max_side {
+        return img;
+    }
+    let scale = (max_side as f32 / w as f32).min(max_side as f32 / h as f32);
+    let new_w = (w as f32 * scale).round() as u32;
+    let new_h = (h as f32 * scale).round() as u32;
+
+    image::imageops::resize(&img, new_w, new_h, image::imageops::FilterType::Lanczos3)
 }
