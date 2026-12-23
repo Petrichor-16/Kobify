@@ -18,3 +18,7 @@ python experiments/recount.py
 | [custom_reported.csv](custom_reported.csv) | 私人图片的匿名单次观察，单位为秒。部分计时与后台任务重叠，仅用于排障 |
 
 计时排除读图、缩放、预览与额外复核。只比较相同输入和参数下的 score。original 为原始 KM，no_bid 关闭竞价并保留并行检查，serial 开启竞价并使用单线程，optimized 启用完整优化。检查程序和求解器共用代价函数。详见 [实验说明](../docs/algorithm.md)。
+
+## 两轮消融实验
+
+[单项加入与逐项去除的总表、分图数据和复现代码](ablation/) 收录 300 次正式计时。第一轮以原始精确 KM 为对照，第二轮以完整 Kobify 为对照。两轮的计时范围与并发方式不同，请在同轮同规模内比较。
